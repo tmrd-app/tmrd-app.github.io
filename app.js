@@ -127,7 +127,7 @@ async function flushOutbox(){
 }
 function paintPending(){
   const n = outbox.read().length, el = $("pending");
-  el.hidden = !n; el.textContent = n ? `${n} lançamento(s) aguardando sinal para enviar` : "";
+  el.hidden = !n; el.textContent = n ? `${n} lançamento(s) guardado(s) neste celular, aguardando conexão para enviar` : "";
 }
 
 /* ---------- relógio ---------- */
@@ -258,8 +258,10 @@ $("frm").addEventListener("submit", async e => {
     resetForm(); toast(DEMO ? "Enviado (modo demonstração)" : `Tarefa enviada ao painel · ${ddmm(row.data)}`);
     refresh();
   } catch (x) {
-    const offline = !navigator.onLine || /fetch|network/i.test(String(x?.message||x));
-    if (offline) { outbox.write([...outbox.read(), row]); resetForm(); paintPending(); toast("Sem sinal: lançamento guardado e será enviado sozinho", true); }
+    // só um erro nos próprios dados (código 22xxx/23xxx/42xxx) é recusa de verdade; sem sinal ou servidor fora do ar (5xx, PGRST…)
+    // o lançamento fica guardado no celular e é enviado sozinho quando a conexão voltar
+    const definitivo = /^(22|23|42)\d{3}$/.test(String(x?.code || ""));
+    if (!definitivo) { outbox.write([...outbox.read(), row]); resetForm(); paintPending(); toast("Servidor fora do ar: lançamento guardado e será enviado sozinho", true); }
     else err.textContent = "O servidor recusou o envio: " + (x?.message || "erro desconhecido");
   } finally { $("send").disabled = false; }
 });
@@ -315,6 +317,11 @@ function renderBoard(){
   fitTV();
 }
 
+/* últimos dados que carregaram, para a TV e o histórico não ficarem em branco se o servidor cair */
+const cache = {
+  save(){ try { localStorage.setItem("tmrd.cache", JSON.stringify({ board: state.board, mine: state.mine, krows: state.krows })); } catch(_){} },
+  load(){ try { const c = JSON.parse(localStorage.getItem("tmrd.cache") || "null"); if (c) { state.board = c.board || []; state.mine = c.mine || []; state.krows = c.krows || []; } } catch(_){} },
+};
 let refreshing = null;
 async function refresh(){
   if (refreshing) return refreshing;
@@ -325,7 +332,11 @@ async function refresh(){
       const [board, mine, krows] = await Promise.all([api.range(days[0], days[days.length-1]), api.mine(state.today), api.range(kFrom, state.today)]);
       state.board = board; state.mine = mine; state.krows = krows;
       setLive(true, DEMO ? "Demonstração" : "Ao vivo");
-    } catch(_) { setLive(false, "Sem conexão"); }
+      if (!DEMO) { cache.save(); if (outbox.read().length) setTimeout(flushOutbox, 0); }
+    } catch(_) {
+      setLive(false, "Sem conexão");
+      if (!state.board.length && !state.krows.length) cache.load();   // mostra os últimos dados que carregaram em vez de tela vazia
+    }
     renderMine(); renderBoard(); renderKpi();
   })();
   try { await refreshing; } finally { refreshing = null; }
